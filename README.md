@@ -128,6 +128,61 @@ Tested on macOS (aarch64) with JDK 25.0.4.1, BouncyCastle LTS 2.73.13, BC-FIPS 2
 BCPQC-FIPS 2.1.0 (in the approved-only mode), and OpenSSL 3.5.9, 3.6.1 and 4.1.0 (identical results). "openssl-fips" was tested on OpenSSL
 3.5.9 with the provider fips 3.5.9.
 
+### Speed
+
+Operations per second of the backends `jdk`, `bc` and `openssl`, measured with the
+`*SpeedTest` tests (`mvn test -Pspeed -Dspeed.duration=3s`, 1 thread), the fastest in bold.
+Digests, MACs, ciphers and signatures process 1 KiB of data; AES-GCM uses a new IV for
+each encryption. The ECDSA verification of `jdk` is measured with its own implementation (the
+default, also on the NIST curves), not with SunEC of the JDK.
+
+| Operation | jdk | bc | openssl |
+|---|--:|--:|--:|
+| **Digests, MAC, ciphers (1 KiB)** | | | |
+| SHA-256 | 2,421,682 | 239,558 | **2,614,981** |
+| SHA3-256 | 876,580 | 602,894 | **918,342** |
+| SM3 | 233,142 | 243,768 | **375,399** |
+| HmacSHA256 | 1,813,333 | 191,460 | **2,181,292** |
+| AES-256-GCM encrypt | 1,992,006 | 123,093 | **2,185,207** |
+| **RSA** | | | |
+| SHA256withRSA (2048) sign | 1,254 | 1,244 | **2,362** |
+| SHA256withRSA (2048) verify | 31,682 | 27,963 | **80,425** |
+| SHA256withRSA (3072) sign | 480 | 481 | **804** |
+| SHA256withRSA (3072) verify | 17,469 | 16,622 | **40,142** |
+| RSASSA-PSS SHA-256 (2048) sign | 1,443 | 1,280 | **2,412** |
+| RSASSA-PSS SHA-256 (2048) verify | 31,798 | 27,318 | **76,324** |
+| RSA-2048 key generation | 15 | 9 | **31** |
+| **EC** | | | |
+| ECDSA P-256 sign | 9,473 | 14,919 | **69,758** |
+| ECDSA P-256 verify | 5,700 | 14,085 | **25,406** |
+| ECDSA P-384 sign | 1,379 | 5,697 | **7,545** |
+| ECDSA P-384 verify | 1,442 | **5,148** | 4,082 |
+| ECDSA brainpoolP256r1 sign | 651 | 2,391 | **6,951** |
+| ECDSA brainpoolP256r1 verify | 4,637 | 1,851 | **6,681** |
+| SM2 (SM3withSM2) sign | 588 | 3,256 | **16,688** |
+| SM2 (SM3withSM2) verify | 5,583 | **14,978** | 9,971 |
+| EC P-256 key generation | 10,652 | **15,317** | 13,887 |
+| ECDH P-256 | 2,074 | 6,252 | **31,812** |
+| Ed25519 sign | 2,663 | 34,491 | **36,806** |
+| Ed25519 verify | 2,576 | **16,984** | 13,686 |
+| Ed448 sign | 513 | 11,683 | **24,791** |
+| Ed448 verify | 537 | 4,998 | **8,782** |
+| X25519 | 10,949 | 17,868 | **36,851** |
+| **PQC** | | | |
+| ML-DSA-65 sign | **6,717** | 1,426 | 2,620 |
+| ML-DSA-65 verify | **22,086** | 12,144 | 13,487 |
+| ML-KEM-768 encapsulate | **73,255** | 33,040 | 51,196 |
+| ML-KEM-768 decapsulate | **35,374** | 13,601 | 35,272 |
+
+Measured on an Apple M3 Pro (macOS 26) with JDK 25.0.4.1, BouncyCastle LTS 2.73.13 and
+OpenSSL 4.1.0. The RSA key generation varies strongly from run to run. The tests of ML-KEM
+and X25519 use one key pair: `openssl` keeps the last 32 ML-KEM keys and X25519/X448 private
+keys given as raw values (`CryptoApi.encapsulateKey`, `calculateX25519Agreement`, ...)
+imported into OpenSSL, so it imports the key only once. With SunEC for the ECDSA
+verification (`-Dxipki.crypto.jdk.nativeEcdsaVerify=true`, see
+[crypto-be-jdk/README.md](crypto-be-jdk/README.md)), `jdk` verifies about 2 times slower on the
+NIST curves: P-256 about 3,000/s, P-384 about 750/s.
+
 ## PKCS#11
 
 The `pkcs11` module accesses PKCS#11 modules via JNI. Prebuilt native libraries for
