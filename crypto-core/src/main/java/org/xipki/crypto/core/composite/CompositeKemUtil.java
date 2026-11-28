@@ -99,10 +99,8 @@ public class CompositeKemUtil {
             break;
         }
 
-        BigInteger order = curveEnum.getOrder();
-        byte[] tmpSk = new byte[curveEnum.getFieldByteSize()];
-        rnd.nextBytes(tmpSk);
-        BigInteger tmpSkBn = new BigInteger(1, tmpSk).mod(order);
+        // uniformly distributed in [1, order - 1]
+        BigInteger tmpSkBn = curveEnum.randomScalar(rnd);
 
         byte[] tmpPk = curveEnum.multiplyBase(tmpSkBn).normalize().getEncoded(false);
 
@@ -178,7 +176,7 @@ public class CompositeKemUtil {
           throw new XiSecurityException("invalid sk.length " + sk.length);
         }
         if (ct.length != size) {
-          throw new XiSecurityException("invalid ct.length " + sk.length);
+          throw new XiSecurityException("invalid ct.length " + ct.length);
         }
         byte[] r;
         if (isX448) {

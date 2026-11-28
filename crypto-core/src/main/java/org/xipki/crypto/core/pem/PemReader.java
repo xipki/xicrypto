@@ -77,7 +77,13 @@ public class PemReader extends BufferedReader {
       throw new IOException(endMarker + " not found");
     }
 
-    return new PemObject(type, headers, Base64.decode(buf.toString()));
+    byte[] content;
+    try {
+      content = Base64.decode(buf.toString());
+    } catch (IllegalArgumentException e) {
+      throw new IOException("invalid Base64 content of " + type + ": " + e.getMessage(), e);
+    }
+    return new PemObject(type, headers, content);
   }
 
 }

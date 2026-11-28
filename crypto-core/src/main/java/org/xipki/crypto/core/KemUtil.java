@@ -217,8 +217,8 @@ public class KemUtil {
       }
       suite = CompositeKemSuite.ofAlgId(skInfo.getPrivateKeyAlgorithm());
       if (suite == null) {
-        throw new IllegalArgumentException("The given public key (spki) " +
-            "is not an MLKEM or composite MLKEM key.");
+        throw new IllegalArgumentException("The given private key " +
+            "is not a composite MLKEM key.");
       }
       sk = skInfo.privateKey();
     }

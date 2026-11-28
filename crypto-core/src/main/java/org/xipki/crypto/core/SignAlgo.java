@@ -146,9 +146,9 @@ public enum SignAlgo {
 
   // AES-GMAC
   // we ignore there the params of GMAC
-  GMAC_AES128("AES-GMAC", 0x61, AlgorithmOIDs.AES128_GMAC),
-  GMAC_AES192("AES-GMAC", 0x62, AlgorithmOIDs.AES192_GMAC),
-  GMAC_AES256("AES-GMAC", 0x63, AlgorithmOIDs.AES256_GMAC),
+  GMAC_AES128("AES-GMAC", 0x71, AlgorithmOIDs.AES128_GMAC),
+  GMAC_AES192("AES-GMAC", 0x72, AlgorithmOIDs.AES192_GMAC),
+  GMAC_AES256("AES-GMAC", 0x73, AlgorithmOIDs.AES256_GMAC),
 
   //DHPOP-MAC
   DHPOP_X25519("DHPOP-X25519", 0x5A,
@@ -268,6 +268,11 @@ public enum SignAlgo {
         mgf1HashToSigMap.put(type.hashAlgo, type);
       } else {
         map.put(type.oid.getId(), type);
+      }
+
+      if (type.isGmac()) {
+        // the GMAC algorithms share the JCE name AES-GMAC: it does not identify one of them.
+        continue;
       }
 
       String jceName = type.jceName().toUpperCase(Locale.ROOT);
@@ -490,6 +495,10 @@ public enum SignAlgo {
 
     SignAlgo rv = null;
     if (AlgorithmOIDs.id_RSASSA_PSS.equals(oid)) {
+      if (params == null) {
+        throw new NoSuchAlgorithmException("RSASSA-PSS parameters are absent");
+      }
+
       RSASSAPSSParams param;
       try {
         param = RSASSAPSSParams.fromAsn1(params.asSequence());
@@ -504,9 +513,14 @@ public enum SignAlgo {
         throw new NoSuchAlgorithmException("mgf != MGF1");
       }
 
+      Asn1Primitive mgfParams = mgf.getParameters();
+      if (mgfParams == null) {
+        throw new NoSuchAlgorithmException("MGF1 parameters are absent");
+      }
+
       AlgorithmIdentifier mgfDigestAlgId;
       try {
-        mgfDigestAlgId = AlgorithmIdentifier.fromAsn1(mgf.getParameters().asSequence());
+        mgfDigestAlgId = AlgorithmIdentifier.fromAsn1(mgfParams.asSequence());
       } catch (CodecException e) {
         throw new NoSuchAlgorithmException(e);
       }
@@ -515,15 +529,16 @@ public enum SignAlgo {
         throw new NoSuchAlgorithmException("digestAlg != MGF1.digestAlg");
       }
 
-      int trailerField = param.getTrailerField().intValueExact();
-      if (TRAILER_FIELD_BC != param.getTrailerField().intValueExact()) {
-        throw new NoSuchAlgorithmException("trailerField != 0xBC" + trailerField);
+      // hasValue(): the values may exceed int, intValueExact() would throw ArithmeticException.
+      if (!param.getTrailerField().hasValue(TRAILER_FIELD_BC)) {
+        throw new NoSuchAlgorithmException(
+            "trailerField != 1 (0xBC): " + param.getTrailerField().getValue());
       }
 
       HashAlgo hashAlgo = HashAlgo.getInstance(digestAlgId);
-      int saltLen = param.getSaltLength().intValueExact();
-      if (hashAlgo.length() != saltLen) {
-        throw new NoSuchAlgorithmException("saltLen != " + hashAlgo.length() + ": " + saltLen);
+      if (!param.getSaltLength().hasValue(hashAlgo.length())) {
+        throw new NoSuchAlgorithmException("saltLen != " + hashAlgo.length() + ": "
+            + param.getSaltLength().getValue());
       }
 
       return mgf1HashToSigMap.get(hashAlgo);
@@ -609,8 +624,9 @@ public enum SignAlgo {
       case RSA2048:
       case RSA3072:
       case RSA4096:
-        return (mode == SignAlgoMode.RSAPKCS1)
-            ? SignAlgo.RSA_SHA256 : SignAlgo.RSAPSS_SHA256;
+        // PKCS#1 v1.5 unless RSA-PSS is requested, as in getInstance().
+        return (mode == SignAlgoMode.RSAPSS)
+            ? SignAlgo.RSAPSS_SHA256 : SignAlgo.RSA_SHA256;
       case P256:
       case BRAINPOOLP256R1:
         return SignAlgo.ECDSA_SHA256;
@@ -714,7 +730,7 @@ public enum SignAlgo {
     }
 
     if (hashAlgo == null) {
-      hashAlgo = getDefaultRSAHashAlgo(keySize);
+      hashAlgo = getDefaultRSAHashAlgo();
     }
     return getRSAInstance(hashAlgo, mode);
   }
@@ -818,8 +834,9 @@ public enum SignAlgo {
     return algo;
   }
 
-  private static HashAlgo getDefaultRSAHashAlgo(int keySize) {
-    return keySize > 3084 ? SHA512 : keySize > 2048 ? SHA384 : SHA256;
+  private static HashAlgo getDefaultRSAHashAlgo() {
+    // SHA-256 for all key sizes, as in getDefaultSignAlgo().
+    return SHA256;
   }
 
   private static HashAlgo getDefaultECHashAlgo(EcCurveEnum curve) {
