@@ -320,15 +320,19 @@ public class Session {
             throw new InvalidKeySpecException("privateKey and publicKey " +
                 "do not have the same publicKey data");
           }
-        } else if (oid_rsaPublicKey.equals(oid)) {
-          rsaSk = RSAPrivateKey.fromEncoded(asn1Sk.privateKey());
-          RSAPublicKey rsaPk = RSAPublicKey.fromEncoded(asn1Pk.subjectPublicKey());
-          if (!(Objects.equals(rsaSk.modulus(), rsaPk.modulus())
-                && Objects.equals(rsaSk.publicExponent(), rsaPk.publicExponent()))) {
-            throw new InvalidKeySpecException("RSA privateKey and publicKey " +
-                "do not have the same publicKey data");
+        } else {
+          if (oid_rsaPublicKey.equals(oid)) {
+            rsaSk = RSAPrivateKey.fromEncoded(asn1Sk.privateKey());
+            RSAPublicKey rsaPk = RSAPublicKey.fromEncoded(asn1Pk.subjectPublicKey());
+            if (!(Objects.equals(rsaSk.modulus(), rsaPk.modulus())
+                  && Objects.equals(rsaSk.publicExponent(), rsaPk.publicExponent()))) {
+              throw new InvalidKeySpecException("RSA privateKey and publicKey " +
+                  "do not have the same publicKey data");
+            }
           }
 
+          // the private key does not contain the public key (e.g. PKCS#8 v1 of the JDK):
+          // use the given public key, for all key types, not only RSA.
           publicKeyData = asn1Pk.subjectPublicKey();
         }
       }
@@ -1459,10 +1463,9 @@ public class Session {
         if (value != vendorValue) {
           ((LongAttribute) attr).setValue(vendorValue);
         }
-      } else if (type == CKA_EC_POINT) {
-        byte[] value = ((ByteArrayAttribute) attr).getValue();
-        ((ByteArrayAttribute) attr).setValue(new Asn1OctetString(value).getEncoded());
       } else if (type == CKA_EC_PARAMS) {
+        // CKA_EC_POINT is not converted: Template.ecPoint(byte[]) already stores the
+        // DER-encoded OCTET STRING, as specified by PKCS#11.
         byte[] value = ((ByteArrayAttribute) attr).getValue();
         byte[] newPValue = null;
         if (module.hasSpecialBehaviour(SpecialBehaviour.EC_PARAMS_NAME_ONLY_EDWARDS)) {
