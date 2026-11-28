@@ -10,6 +10,7 @@ import org.xipki.codec.x509.PrivateKeyInfo;
 import org.xipki.codec.x509.SubjectPublicKeyInfo;
 import org.xipki.codec.x509.id.AlgorithmOIDs;
 import org.xipki.codec.x509.id.CurveOIDs;
+import org.xipki.crypto.jdk.internal.ec.math.EcCurve;
 
 import java.nio.ByteBuffer;
 import java.security.AlgorithmParameters;
@@ -52,6 +53,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * table, it accepts brainpool public keys and only fails when verifying a signature. A curve is
  * considered as supported by the JDK if SunEC can initialize a key pair generator for it. So a
  * future JDK supporting more curves is used automatically.
+ * <p>
+ * The verification of ECDSA signatures is an exception: by default it uses the XiPKI provider on
+ * all curves it knows, also those of SunEC, see {@link #PROP_NATIVE_ECDSA_VERIFY}.
  *
  * @author Lijun Liao (xipki)
  */
@@ -59,7 +63,19 @@ final class EcRouting {
 
   static final String JDK_PROVIDER = "SunEC";
 
+  /**
+   * System property: if true, the ECDSA signatures are verified like they are signed, i.e. with
+   * the JDK (SunEC) on the curves it supports, including the brainpool curves if the JDK
+   * supports them. Default false: they are verified with the XiPKI provider on all curves it
+   * knows (P-256, P-384, P-521, brainpool). It is faster: SunEC computes u2·Q with its
+   * constant-time multiplier for secret scalars, the XiPKI provider computes u1·G + u2·Q with a
+   * variable-time interleaved wNAF, as only public values are involved.
+   */
+  static final String PROP_NATIVE_ECDSA_VERIFY = "xipki.crypto.jdk.nativeEcdsaVerify";
+
   private static final Map<String, Boolean> JDK_SUPPORT = new ConcurrentHashMap<>();
+
+  private static final Map<String, Boolean> XIPKI_SUPPORT = new ConcurrentHashMap<>();
 
   private EcRouting() {
   }
@@ -114,9 +130,34 @@ final class EcRouting {
     if (params == null) {
       return jdkProvider();
     }
-    String cacheKey = params.getOrder().toString(16) + ":"
+    return choose(cacheKey(params), params);
+  }
+
+  /**
+   * Returns the provider to verify the ECDSA signature with the public key: the XiPKI provider
+   * if it knows the curve and the algorithm, unless {@link #PROP_NATIVE_ECDSA_VERIFY} is true;
+   * otherwise the same provider as for the signing, see {@link #providerFor(Key)}.
+   * @param key the public key.
+   * @param algorithm the signature algorithm.
+   * @return the provider.
+   */
+  static Provider providerForVerify(Key key, String algorithm) {
+    if (!Boolean.getBoolean(PROP_NATIVE_ECDSA_VERIFY) && key instanceof ECKey ecKey) {
+      Provider xipki = xipkiProvider();
+      ECParameterSpec params = ecKey.getParams();
+      if (xipki != null && params != null
+          && xipki.getService("Signature", algorithm) != null
+          && XIPKI_SUPPORT.computeIfAbsent(cacheKey(params),
+              k -> EcCurve.ofParameterSpec(params) != null)) {
+        return xipki;
+      }
+    }
+    return providerFor(key);
+  }
+
+  private static String cacheKey(ECParameterSpec params) {
+    return params.getOrder().toString(16) + ":"
         + params.getGenerator().getAffineX().toString(16);
-    return choose(cacheKey, params);
   }
 
   /**
@@ -327,8 +368,8 @@ final class EcRouting {
   }
 
   /**
-   * ECDSA signature that chooses the implementation by the curve of the key, see
-   * {@link EcRouting}. {@link #getProvider()} returns null.
+   * ECDSA signature that chooses the implementation by the curve of the key, for the
+   * verification also by {@link #PROP_NATIVE_ECDSA_VERIFY}, see {@link EcRouting}. {@link #getProvider()} returns null.
    */
   static final class SignatureImpl extends Signature {
 
@@ -340,8 +381,7 @@ final class EcRouting {
       super(algorithm);
     }
 
-    private void choose(Key key) throws InvalidKeyException {
-      Provider provider = EcRouting.providerFor(key);
+    private void choose(Provider provider) throws InvalidKeyException {
       if (delegate != null && delegate.getProvider() == provider) {
         return;
       }
@@ -360,20 +400,20 @@ final class EcRouting {
 
     @Override
     protected void engineInitVerify(PublicKey publicKey) throws InvalidKeyException {
-      choose(publicKey);
+      choose(EcRouting.providerForVerify(publicKey, getAlgorithm()));
       delegate.initVerify(publicKey);
     }
 
     @Override
     protected void engineInitSign(PrivateKey privateKey) throws InvalidKeyException {
-      choose(privateKey);
+      choose(EcRouting.providerFor(privateKey));
       delegate.initSign(privateKey);
     }
 
     @Override
     protected void engineInitSign(PrivateKey privateKey, SecureRandom random)
         throws InvalidKeyException {
-      choose(privateKey);
+      choose(EcRouting.providerFor(privateKey));
       delegate.initSign(privateKey, random);
     }
 

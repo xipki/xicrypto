@@ -46,7 +46,7 @@ Packages:
     `XiECKeyPairGeneratorSpi`, `XiECParametersSpi`, `XiECDSASignatureSpi`,
     `SM2WITHSM3SignatureSpi`, `XiEcParameters`
   - `internal.ec.math`: `EcCurve`, `WeierstrassCurve`, `WeierstrassPoint`, `PrimeField`, `ModN`,
-    `VarTimeMultiplier`
+    `VarTimeMultiplier`, `VarTimeField`
 
 | Algorithm | Note |
 |---|---|
@@ -69,6 +69,18 @@ SunEC supports only the NIST curves P-256, P-384 and P-521. `CryptoJdk` chooses 
 - The returned `KeyFactory`, `KeyPairGenerator` and `Signature` objects choose their delegate
   at initialization; their `getProvider()` returns null.
 - If a future JDK supports one of these curves, it is used automatically.
+- Exception: the ECDSA signatures are verified with the XiPKI provider on all curves it knows
+  (P-256, P-384, P-521, brainpool), also those of SunEC, and for all ECDSA algorithms it has
+  (not `NONEwithECDSA`). It is about 2 times faster than SunEC (P-256: 176 versus 338 µs,
+  P-384: 703 versus 1285 µs, P-521: 1284 versus 2826 µs, Apple M3 Pro), which computes u2·Q
+  with its constant-time multiplier for secret scalars. With the system property
+
+  ```
+  -Dxipki.crypto.jdk.nativeEcdsaVerify=true
+  ```
+
+  the signatures are verified like they are signed: with SunEC on the curves it supports,
+  including the brainpool curves if the JDK supports them, otherwise with the XiPKI provider.
 
 ### Implementation
 
@@ -87,7 +99,8 @@ SunEC supports only the NIST curves P-256, P-384 and P-521. `CryptoJdk` chooses 
   the scalar bits from fixed-length limbs with shifts. Points and x coordinates are encoded
   directly from the limbs (`getEncoded`, `getXCoordBytes`), without `BigInteger`. A
   variable-time interleaved wNAF (`VarTimeMultiplier`) is used for u1·G + u2·Q in the
-  verification only.
+  verification only, with its own field arithmetic for public values (`VarTimeField`: 64-bit
+  limbs, unrolled for 256-bit fields, inversion with `BigInteger.modInverse`).
 - Secret scalars (nonce, private key) are handled with `ModN`, the constant-time arithmetic
   modulo the order n (Montgomery form, inversion by Fermat), and as fixed-length byte arrays.
   `BigInteger` is used for secrets only at the JCA boundary (`ECPrivateKey.getS()`).

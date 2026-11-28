@@ -302,12 +302,10 @@ public final class EcCurve {
    * @throws IllegalArgumentException if Q is not a valid point of this curve.
    */
   public ECPoint sumOfTwoMultiplies(BigInteger u1, BigInteger u2, ECPoint q) {
-    PrimeField f = curve.field;
-    int[][] qc = checkedCoordinates(q);
-    int[][] r = varTimeMultiplier().sumOfTwoMultiplies(
-        u1.mod(order), u2.mod(order), qc[0], qc[1]);
-    return (r == null) ? ECPoint.POINT_INFINITY
-        : new ECPoint(f.toBigInteger(r[0]), f.toBigInteger(r[1]));
+    checkedCoordinates(q);
+    BigInteger[] r = varTimeMultiplier().sumOfTwoMultiplies(
+        u1.mod(order), u2.mod(order), q.getAffineX(), q.getAffineY());
+    return (r == null) ? ECPoint.POINT_INFINITY : new ECPoint(r[0], r[1]);
   }
 
   private VarTimeMultiplier varTimeMultiplier() {

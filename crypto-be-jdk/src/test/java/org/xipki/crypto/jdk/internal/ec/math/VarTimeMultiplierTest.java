@@ -86,12 +86,26 @@ public class VarTimeMultiplierTest {
       BigInteger[] scalars = {BigInteger.ZERO, BigInteger.ONE, BigInteger.TWO, u,
           n.subtract(BigInteger.ONE), n.subtract(u)};
 
+      // the reference u1·G + u2·P with the constant-time ladder: each u·G and u·P is computed
+      // only once (the ladder is slow, and constant-time also for small scalars).
+      WeierstrassCurve wc = curve.weierstrassCurve();
+      WeierstrassPoint[] gMultiples = new WeierstrassPoint[scalars.length];
+      for (int i = 0; i < scalars.length; i++) {
+        gMultiples[i] = wc.getG().multiply(scalars[i]);
+      }
+
       for (ECPoint p : new ECPoint[]{g, minusG, q}) {
-        for (BigInteger u1 : scalars) {
-          for (BigInteger u2 : scalars) {
-            Assert.assertEquals(oid.getId() + " u1=" + u1 + " u2=" + u2,
-                ladder(curve, u1, u2, p),
-                curve.sumOfTwoMultiplies(u1, u2, p));
+        WeierstrassPoint wp = wc.decodePoint(curve.encodePoint(p));
+        WeierstrassPoint[] pMultiples = new WeierstrassPoint[scalars.length];
+        for (int i = 0; i < scalars.length; i++) {
+          pMultiples[i] = wp.multiply(scalars[i]);
+        }
+
+        for (int i = 0; i < scalars.length; i++) {
+          for (int j = 0; j < scalars.length; j++) {
+            Assert.assertEquals(oid.getId() + " u1=" + scalars[i] + " u2=" + scalars[j],
+                toECPoint(gMultiples[i].add(pMultiples[j])),
+                curve.sumOfTwoMultiplies(scalars[i], scalars[j], p));
           }
         }
       }
@@ -125,6 +139,10 @@ public class VarTimeMultiplierTest {
     WeierstrassCurve wc = curve.weierstrassCurve();
     WeierstrassPoint r = wc.getG().multiply(u1)
         .add(wc.decodePoint(curve.encodePoint(q)).multiply(u2));
+    return toECPoint(r);
+  }
+
+  private static ECPoint toECPoint(WeierstrassPoint r) {
     return r.isInfinity() ? ECPoint.POINT_INFINITY
         : new ECPoint(r.getXCoordBigInt(), r.getYCoordBigInt());
   }
