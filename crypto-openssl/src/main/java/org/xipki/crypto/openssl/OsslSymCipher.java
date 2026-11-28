@@ -15,7 +15,9 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayOutputStream;
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.lang.ref.Cleaner;
 import java.lang.ref.Reference;
 import java.security.AlgorithmParameters;
@@ -40,6 +42,9 @@ import java.util.Arrays;
  * GCM: the ciphertext is returned at doFinal together with the tag; at decryption, the
  * plaintext is returned only after the tag is verified. An encryption must be initialized with
  * a new IV after doFinal.
+ * <p>
+ * Initialized again with the same key object and direction, only the IV is set: the key
+ * schedule in the EVP_CIPHER_CTX is kept.
  *
  * @author Lijun Liao (xipki)
  */
@@ -58,6 +63,18 @@ final class OsslSymCipher extends CipherSpi {
   private final int blockSize;
 
   private final MemorySegment ctx;
+
+  /** GCM: the OSSL_PARAM array to get the tag (at most 16 bytes), freed by the GC. */
+  private final MemorySegment tagParams;
+
+  /** The key object of the key set in {@link #ctx}, or null if none. */
+  private Key ctxKey;
+
+  /** The direction of {@link #ctx} with {@link #ctxKey}. */
+  private boolean ctxEncrypt;
+
+  /** The IV length of {@link #ctx} with {@link #ctxKey}, -1 to set the key again. */
+  private int ctxIvLen;
 
   private boolean encrypt;
 
@@ -88,6 +105,9 @@ final class OsslSymCipher extends CipherSpi {
     this.ctx = c;
     // the action must not reference this object
     CLEANER.register(this, () -> OpenSsl.cipherCtxFree(c));
+    this.tagParams = isGcm()
+        ? new OsslParams().octets("tag", new byte[16]).build(Arena.ofAuto())
+        : null;
   }
 
   private boolean isGcm() {
@@ -174,10 +194,15 @@ final class OsslSymCipher extends CipherSpi {
                             SecureRandom random)
       throws InvalidKeyException, InvalidAlgorithmParameterException {
     boolean enc = opmode == Cipher.ENCRYPT_MODE || opmode == Cipher.WRAP_MODE;
-    byte[] keyBytes = rawKey(key);
+    // the same key object and direction: keep the key schedule, set only the IV
+    boolean sameKey = initialized && key == ctxKey && enc == ctxEncrypt;
+    byte[] keyBytes = sameKey ? null : rawKey(key);
+    // the key in the context is unknown until the initialization has succeeded
+    ctxKey = null;
     try {
-      MemorySegment cipher = OpenSsl.cipher(cipherName(keyBytes.length));
-      if (OpenSsl.isNull(cipher)) {
+      MemorySegment cipher = sameKey ? MemorySegment.NULL
+          : OpenSsl.cipher(cipherName(keyBytes.length));
+      if (OpenSsl.isNull(cipher) && !sameKey) {
         throw new InvalidKeyException("unsupported key length " + keyBytes.length);
       }
 
@@ -217,8 +242,18 @@ final class OsslSymCipher extends CipherSpi {
         throw new InvalidAlgorithmParameterException("parameters are not supported");
       }
 
+      int ivLen = (newIv == null) ? 0 : newIv.length;
+      if (sameKey && ivLen != ctxIvLen) {
+        // another IV length: initialize with the key, which was accepted before
+        sameKey = false;
+        keyBytes = rawKey(key);
+        cipher = OpenSsl.cipher(cipherName(keyBytes.length));
+      }
+
       boolean ok;
-      if (isGcm() && newIv.length != 12) {
+      if (sameKey) {
+        ok = OpenSsl.cipherInit(ctx, MemorySegment.NULL, null, newIv, enc ? 1 : 0, null);
+      } else if (isGcm() && newIv.length != 12) {
         // the IV length must be set before the IV
         ok = OpenSsl.cipherInit(ctx, cipher, keyBytes, null, enc ? 1 : 0,
                 new OsslParams().integer("ivlen", newIv.length))
@@ -231,6 +266,10 @@ final class OsslSymCipher extends CipherSpi {
         throw new InvalidKeyException("initializing the cipher failed: " + OpenSsl.errors());
       }
 
+      this.ctxKey = key;
+      this.ctxEncrypt = enc;
+      // GCM with another IV length than 12 is always initialized with the key
+      this.ctxIvLen = (isGcm() && ivLen != 12) ? -1 : ivLen;
       this.encrypt = enc;
       this.iv = newIv;
       this.tagLen = newTagLen;
@@ -238,7 +277,9 @@ final class OsslSymCipher extends CipherSpi {
       this.needsNewIv = false;
       buffered.reset();
     } finally {
-      Arrays.fill(keyBytes, (byte) 0);
+      if (keyBytes != null) {
+        Arrays.fill(keyBytes, (byte) 0);
+      }
       Reference.reachabilityFence(this);
     }
   }
@@ -381,11 +422,13 @@ final class OsslSymCipher extends CipherSpi {
     byte[] out = new byte[inputLen + 16 + tagLen];
     int n = (input == null) ? 0 : update(input, inputOffset, inputLen, out, 0);
     int m = OpenSsl.cipherFinal(ctx, MemorySegment.ofArray(out).asSlice(n));
-    byte[] tag = (m < 0) ? null : OpenSsl.cipherGetOctets(ctx, "tag", tagLen);
-    if (tag == null) {
+    // the tag length is the data_size of the OSSL_PARAM
+    tagParams.set(ValueLayout.JAVA_LONG, 24, tagLen);
+    if (m < 0 || !OpenSsl.cipherGetParams(ctx, tagParams)) {
       throw new IllegalStateException("GCM encryption failed: " + OpenSsl.errors());
     }
-    System.arraycopy(tag, 0, out, n + m, tagLen);
+    MemorySegment.copy(tagParams.get(ValueLayout.ADDRESS, 16).reinterpret(tagLen),
+        ValueLayout.JAVA_BYTE, 0, out, n + m, tagLen);
     return Arrays.copyOf(out, n + m + tagLen);
   }
 

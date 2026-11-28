@@ -156,10 +156,15 @@ public final class OpenSsl {
         downcall("EVP_CipherUpdate", fd(I, P, P, P, P, I), CRITICAL);
     static final MethodHandle CIPHER_FINAL_EX =
         downcall("EVP_CipherFinal_ex", fd(I, P, P, P), CRITICAL);
+    static final MethodHandle CIPHER_INIT_EX2 =
+        downcall("EVP_CipherInit_ex2", fd(I, P, P, P, P, I, P), CRITICAL);
+    static final MethodHandle CIPHER_CTX_GET_PARAMS =
+        downcall("EVP_CIPHER_CTX_get_params", fd(I, P, P));
 
     // ---------- typed: MAC ----------
     static final MethodHandle MAC_UPDATE = downcall("EVP_MAC_update", fd(I, P, P, L), CRITICAL);
     static final MethodHandle MAC_FINAL = downcall("EVP_MAC_final", fd(I, P, P, P, L), CRITICAL);
+    static final MethodHandle MAC_INIT = downcall("EVP_MAC_init", fd(I, P, P, L, P), CRITICAL);
 
     // ---------- typed: random ----------
     static final MethodHandle RAND_BYTES = downcall("RAND_bytes", fd(I, P, I), CRITICAL);
@@ -199,14 +204,10 @@ public final class OpenSsl {
     static final MethodHandle CIPHER_CTX_NEW = downcall("EVP_CIPHER_CTX_new", fd(P));
     static final MethodHandle CIPHER_CTX_FREE =
         downcall("EVP_CIPHER_CTX_free", FunctionDescriptor.ofVoid(P));
-    static final MethodHandle CIPHER_INIT_EX2 =
-        downcall("EVP_CipherInit_ex2", fd(I, P, P, P, P, I, P));
     static final MethodHandle CIPHER_CTX_SET_PADDING =
         downcall("EVP_CIPHER_CTX_set_padding", fd(I, P, I));
     static final MethodHandle CIPHER_CTX_SET_PARAMS =
         downcall("EVP_CIPHER_CTX_set_params", fd(I, P, P));
-    static final MethodHandle CIPHER_CTX_GET_PARAMS =
-        downcall("EVP_CIPHER_CTX_get_params", fd(I, P, P));
 
     // ---------- untyped: EVP_MAC_CTX, EVP_KDF_CTX ----------
     static final MethodHandle MAC_FREE = downcall("EVP_MAC_free", FunctionDescriptor.ofVoid(P));
@@ -214,7 +215,6 @@ public final class OpenSsl {
     static final MethodHandle MAC_CTX_FREE =
         downcall("EVP_MAC_CTX_free", FunctionDescriptor.ofVoid(P));
     static final MethodHandle MAC_CTX_DUP = downcall("EVP_MAC_CTX_dup", fd(P, P));
-    static final MethodHandle MAC_INIT = downcall("EVP_MAC_init", fd(I, P, P, L, P));
     static final MethodHandle MAC_CTX_GET_MAC_SIZE =
         downcall("EVP_MAC_CTX_get_mac_size", fd(L, P));
     static final MethodHandle KDF_CTX_NEW = downcall("EVP_KDF_CTX_new", fd(P, P));
@@ -1311,25 +1311,32 @@ public final class OpenSsl {
   }
 
   /**
-   * EVP_CipherInit_ex2.
+   * EVP_CipherInit_ex2. The key and the IV are passed as heap segments (the call is critical),
+   * so the key is not copied to native memory.
    * @param cipher the EVP_CIPHER, or {@link MemorySegment#NULL} to keep the current one.
    * @param key the key, or null to keep the current one.
    * @param iv the IV, or null to keep the current one.
    * @param enc 1 to encrypt, 0 to decrypt, -1 to keep the current direction.
+   * @param params the parameters, or null for none.
    */
   static boolean cipherInit(MemorySegment ctx, MemorySegment cipher, byte[] key, byte[] iv,
                             int enc, OsslParams params) {
+    MemorySegment keySeg = (key == null) ? MemorySegment.NULL : MemorySegment.ofArray(key);
+    MemorySegment ivSeg = (iv == null) ? MemorySegment.NULL : MemorySegment.ofArray(iv);
+    if (params == null) {
+      return cipherInit(ctx, cipher, keySeg, ivSeg, enc, MemorySegment.NULL);
+    }
     try (Arena arena = Arena.ofConfined()) {
-      MemorySegment keySeg = (key == null) ? MemorySegment.NULL : copyOf(arena, key);
-      MemorySegment ivSeg = (iv == null) ? MemorySegment.NULL : copyOf(arena, iv);
-      MemorySegment p = (params == null) ? MemorySegment.NULL : params.build(arena);
-      try {
-        return callInt(H.CIPHER_INIT_EX2, ctx, cipher, keySeg, ivSeg, enc, p) == 1;
-      } finally {
-        if (key != null) {
-          keySeg.fill((byte) 0);
-        }
-      }
+      return cipherInit(ctx, cipher, keySeg, ivSeg, enc, params.build(arena));
+    }
+  }
+
+  private static boolean cipherInit(MemorySegment ctx, MemorySegment cipher, MemorySegment key,
+                                    MemorySegment iv, int enc, MemorySegment params) {
+    try {
+      return (int) H.CIPHER_INIT_EX2.invokeExact(ctx, cipher, key, iv, enc, params) == 1;
+    } catch (Throwable t) {
+      throw rethrow(t);
     }
   }
 
@@ -1343,17 +1350,12 @@ public final class OpenSsl {
     }
   }
 
-  /**
-   * Returns the octet string parameter of the cipher context, e.g. the "tag" of GCM.
-   * @return the value, or null on error.
-   */
-  static byte[] cipherGetOctets(MemorySegment ctx, String name, int len) {
-    try (Arena arena = Arena.ofConfined()) {
-      MemorySegment p = new OsslParams().octets(name, new byte[len]).build(arena);
-      if (callInt(H.CIPHER_CTX_GET_PARAMS, ctx, p) != 1) {
-        return null;
-      }
-      return p.get(C_POINTER, 16).reinterpret(len).toArray(JAVA_BYTE);
+  /** EVP_CIPHER_CTX_get_params with an OSSL_PARAM array in native memory. */
+  static boolean cipherGetParams(MemorySegment ctx, MemorySegment params) {
+    try {
+      return (int) H.CIPHER_CTX_GET_PARAMS.invokeExact(ctx, params) == 1;
+    } catch (Throwable t) {
+      throw rethrow(t);
     }
   }
 
@@ -1421,18 +1423,30 @@ public final class OpenSsl {
   /**
    * EVP_MAC_init.
    * @param key the key, or null to keep the current one.
+   * @param params the parameters, or null for none.
    */
   static boolean macInit(MemorySegment ctx, byte[] key, OsslParams params) {
+    if (params == null) {
+      return macInit(ctx, key, MemorySegment.NULL);
+    }
     try (Arena arena = Arena.ofConfined()) {
-      MemorySegment keySeg = (key == null) ? MemorySegment.NULL : copyOf(arena, key);
-      MemorySegment p = (params == null) ? MemorySegment.NULL : params.build(arena);
-      try {
-        return callInt(H.MAC_INIT, ctx, keySeg, (long) (key == null ? 0 : key.length), p) == 1;
-      } finally {
-        if (key != null) {
-          keySeg.fill((byte) 0);
-        }
-      }
+      return macInit(ctx, key, params.build(arena));
+    }
+  }
+
+  /**
+   * EVP_MAC_init. The key is passed as heap segment (the call is critical), so it is not
+   * copied to native memory.
+   * @param key the key, or null to keep the current one.
+   * @param params the OSSL_PARAM array in native memory, or {@link MemorySegment#NULL}.
+   */
+  static boolean macInit(MemorySegment ctx, byte[] key, MemorySegment params) {
+    MemorySegment keySeg = (key == null) ? MemorySegment.NULL : MemorySegment.ofArray(key);
+    try {
+      return (int) H.MAC_INIT.invokeExact(ctx, keySeg, (long) (key == null ? 0 : key.length),
+          params) == 1;
+    } catch (Throwable t) {
+      throw rethrow(t);
     }
   }
 

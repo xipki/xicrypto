@@ -6,6 +6,7 @@ package org.xipki.crypto.openssl;
 import javax.crypto.MacSpi;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.ref.Cleaner;
 import java.lang.ref.Reference;
@@ -14,9 +15,12 @@ import java.security.InvalidKeyException;
 import java.security.Key;
 import java.security.spec.AlgorithmParameterSpec;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Mac on EVP_MAC: HMAC with a digest, and AES-GMAC.
+ * Mac on EVP_MAC: HMAC with a digest, and AES-GMAC. HMAC initialized again with the same key
+ * object keeps the key in the EVP_MAC_CTX.
  *
  * @author Lijun Liao (xipki)
  */
@@ -24,8 +28,14 @@ final class OsslMac extends MacSpi implements Cloneable {
 
   private static final Cleaner CLEANER = Cleaner.create();
 
+  /** The OSSL_PARAM arrays of HMAC per digest, in global native memory. */
+  private static final Map<String, MemorySegment> HMAC_PARAMS = new ConcurrentHashMap<>();
+
   /** The digest of HMAC in OpenSSL, or null for GMAC. */
   private final String digest;
+
+  /** HMAC: the key object of the key set in {@link #ctx}, or null if none. */
+  private Key ctxKey;
 
   private MemorySegment ctx;
 
@@ -68,18 +78,26 @@ final class OsslMac extends MacSpi implements Cloneable {
     if (!(key instanceof SecretKey) || !"RAW".equalsIgnoreCase(key.getFormat())) {
       throw new InvalidKeyException("a raw secret key is required");
     }
-    byte[] keyBytes = key.getEncoded();
-    if (keyBytes == null) {
-      throw new InvalidKeyException("the key has no encoding");
+
+    if (digest != null && params != null) {
+      throw new InvalidAlgorithmParameterException("HMAC has no parameters");
     }
 
+    // HMAC with the same key object: keep the key in the context
+    boolean sameKey = digest != null && initialized && key == ctxKey;
+    byte[] keyBytes = sameKey ? null : key.getEncoded();
+    if (!sameKey && keyBytes == null) {
+      throw new InvalidKeyException("the key has no encoding");
+    }
+    // the key in the context is unknown until the initialization has succeeded
+    ctxKey = null;
+
     try {
-      OsslParams p;
+      boolean ok;
       if (digest != null) {
-        if (params != null) {
-          throw new InvalidAlgorithmParameterException("HMAC has no parameters");
-        }
-        p = new OsslParams().utf8("digest", digest);
+        ok = OpenSsl.macInit(ctx, keyBytes, sameKey ? MemorySegment.NULL
+            : HMAC_PARAMS.computeIfAbsent(digest,
+                d -> new OsslParams().utf8("digest", d).build(Arena.global())));
       } else {
         if (!(params instanceof GCMParameterSpec gcm)) {
           throw new InvalidAlgorithmParameterException("GCMParameterSpec is required");
@@ -94,15 +112,18 @@ final class OsslMac extends MacSpi implements Cloneable {
         gmacCipher = "AES-" + (keyBytes.length * 8) + "-GCM";
         gmacIv = gcm.getIV();
         macLen = gcm.getTLen() / 8;
-        p = gmacParams();
+        ok = OpenSsl.macInit(ctx, keyBytes, gmacParams());
       }
 
-      if (!OpenSsl.macInit(ctx, keyBytes, p)) {
+      if (!ok) {
         throw new InvalidKeyException("initializing the MAC failed: " + OpenSsl.errors());
       }
       initialized = true;
+      ctxKey = (digest != null) ? key : null;
     } finally {
-      Arrays.fill(keyBytes, (byte) 0);
+      if (keyBytes != null) {
+        Arrays.fill(keyBytes, (byte) 0);
+      }
       Reference.reachabilityFence(this);
     }
   }
@@ -157,7 +178,10 @@ final class OsslMac extends MacSpi implements Cloneable {
       return;
     }
     try {
-      if (!OpenSsl.macInit(ctx, null, (digest == null) ? gmacParams() : null)) {
+      boolean ok = (digest == null)
+          ? OpenSsl.macInit(ctx, null, gmacParams())
+          : OpenSsl.macInit(ctx, null, MemorySegment.NULL);
+      if (!ok) {
         throw new IllegalStateException("resetting the MAC failed: " + OpenSsl.errors());
       }
     } finally {

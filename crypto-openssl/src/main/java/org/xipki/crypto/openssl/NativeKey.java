@@ -9,13 +9,16 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.ref.Cleaner;
 import java.lang.ref.Reference;
+import java.nio.ByteBuffer;
 import java.security.InvalidKeyException;
 import java.security.Key;
 import java.security.PrivateKey;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * A key of OpenSSL (EVP_PKEY), together with the initialized EVP_MD_CTX templates of its
@@ -23,8 +26,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * initializing a new context, which would fetch the digest and the signature algorithm again.
  * <p>
  * The keys of this provider ({@link OsslKey}) hold their NativeKey. The other keys are imported
- * once and cached per Java key. The native memory is freed when the NativeKey becomes
- * unreachable.
+ * once and cached per Java key. The keys given as raw values (ML-KEM, X25519, X448) are
+ * cached by their values, see {@link #ofRaw(String, byte[], boolean, Supplier)}. The native
+ * memory is freed when the NativeKey becomes unreachable.
  *
  * @author Lijun Liao (xipki)
  */
@@ -38,6 +42,25 @@ final class NativeKey {
    */
   private static final Map<Key, NativeKey> CACHE =
       Collections.synchronizedMap(new WeakHashMap<>());
+
+  private static final int RAW_CACHE_SIZE = 32;
+
+  /**
+   * The keys imported from raw values, least recently used first. A private key is looked up
+   * by the SHA-256 hash of its value, so that the cache holds no copy of the secret in the
+   * Java heap.
+   */
+  private static final Map<RawKeyId, NativeKey> RAW_CACHE =
+      new LinkedHashMap<>(2 * RAW_CACHE_SIZE, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<RawKeyId, NativeKey> eldest) {
+          // the native memory of a removed key is freed when it is not in use any more
+          return size() > RAW_CACHE_SIZE;
+        }
+      };
+
+  private record RawKeyId(String keyType, boolean privateKey, ByteBuffer value) {
+  }
 
   private final MemorySegment pkey;
 
@@ -108,6 +131,45 @@ final class NativeKey {
     if (nk == null) {
       nk = importKey(key);
       CACHE.put(key, nk);
+    }
+    return nk;
+  }
+
+  /**
+   * Returns the key given as raw value, imported into OpenSSL or from the cache. Worth it for
+   * the keys whose import is expensive: e.g. that of an X25519 private key computes the public
+   * key, that of an ML-KEM private key from the seed generates the key.
+   * @param keyType the key type in OpenSSL, e.g. "ML-KEM-768" or "X25519".
+   * @param value the raw value of the key.
+   * @param privateKey whether the value is a private key.
+   * @param importer imports the value into OpenSSL: returns the EVP_PKEY, or
+   *                 {@link MemorySegment#NULL} on error.
+   * @return the native key.
+   * @throws IllegalArgumentException if the key cannot be imported.
+   */
+  static NativeKey ofRaw(String keyType, byte[] value, boolean privateKey,
+                         Supplier<MemorySegment> importer) {
+    ByteBuffer id = ByteBuffer.wrap(privateKey
+        ? OpenSsl.digest(OpenSsl.md("SHA2-256"), MemorySegment.ofArray(value), 32, false)
+        : value.clone());
+    RawKeyId keyId = new RawKeyId(keyType, privateKey, id);
+    synchronized (RAW_CACHE) {
+      NativeKey nk = RAW_CACHE.get(keyId);
+      if (nk != null) {
+        return nk;
+      }
+    }
+
+    MemorySegment pkey = importer.get();
+    if (OpenSsl.isNull(pkey)) {
+      throw new IllegalArgumentException("invalid " + keyType
+          + (privateKey ? " private" : " public") + " key: " + OpenSsl.errors());
+    }
+
+    NativeKey nk = new NativeKey(pkey, privateKey);
+    synchronized (RAW_CACHE) {
+      // a concurrent import of the same key is harmless: one of them is cached
+      RAW_CACHE.put(keyId, nk);
     }
     return nk;
   }

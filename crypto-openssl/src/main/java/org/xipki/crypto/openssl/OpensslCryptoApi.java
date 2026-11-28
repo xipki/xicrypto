@@ -410,45 +410,40 @@ public abstract class OpensslCryptoApi implements CryptoApi {
   private static byte[] xdhPublicKey(String type, byte[] sk) {
     checkXdhSupported(type);
     checkXdhLength(type, sk);
-    MemorySegment pkey = OpenSsl.newRawPrivateKey(type, sk);
-    if (OpenSsl.isNull(pkey)) {
-      throw new IllegalArgumentException("invalid " + type + " private key: "
-          + OpenSsl.errors());
+    byte[] pk = xdhPrivateKey(type, sk).apply(pkey -> OpenSsl.pkeyRawKey(pkey, false));
+    if (pk == null) {
+      throw new IllegalStateException(type + " failed: " + OpenSsl.errors());
     }
-    try {
-      byte[] pk = OpenSsl.pkeyRawKey(pkey, false);
-      if (pk == null) {
-        throw new IllegalStateException(type + " failed: " + OpenSsl.errors());
-      }
-      return pk;
-    } finally {
-      OpenSsl.pkeyFree(pkey);
-    }
+    return pk;
   }
 
   private static byte[] xdhAgreement(String type, byte[] sk, byte[] peerPk) {
     checkXdhSupported(type);
     checkXdhLength(type, sk);
     checkXdhLength(type, peerPk);
-    MemorySegment priv = OpenSsl.newRawPrivateKey(type, sk);
+    NativeKey priv = xdhPrivateKey(type, sk);
+    // the public keys of the peers are mostly ephemeral and cheap to import: not cached
     MemorySegment pub = OpenSsl.newRawPublicKey(type, peerPk);
+    if (OpenSsl.isNull(pub)) {
+      throw new IllegalArgumentException("invalid " + type + " public key: " + OpenSsl.errors());
+    }
     try {
-      if (OpenSsl.isNull(priv) || OpenSsl.isNull(pub)) {
-        throw new IllegalArgumentException("invalid " + type + " key: " + OpenSsl.errors());
-      }
-      byte[] z = OpenSsl.derive(priv, pub);
+      byte[] z = priv.apply(pkey -> OpenSsl.derive(pkey, pub));
       if (z == null) {
         throw new IllegalArgumentException(type + " failed: " + OpenSsl.errors());
       }
       return z;
     } finally {
-      if (!OpenSsl.isNull(priv)) {
-        OpenSsl.pkeyFree(priv);
-      }
-      if (!OpenSsl.isNull(pub)) {
-        OpenSsl.pkeyFree(pub);
-      }
+      OpenSsl.pkeyFree(pub);
     }
+  }
+
+  /**
+   * Returns the X25519 or X448 private key, imported into OpenSSL or from the cache: the import
+   * computes the public key, as expensive as the agreement.
+   */
+  private static NativeKey xdhPrivateKey(String type, byte[] sk) {
+    return NativeKey.ofRaw(type, sk, true, () -> OpenSsl.newRawPrivateKey(type, sk));
   }
 
   private static void checkXdhLength(String type, byte[] key) {
@@ -471,22 +466,12 @@ public abstract class OpensslCryptoApi implements CryptoApi {
 
   @Override
   public SecretWithEncap encapsulateKey(MlkemVariant pqcVariant, byte[] publicKeyData) {
-    String keyType = mlkemName(pqcVariant);
-    MemorySegment pkey = OpenSsl.newRawPublicKey(keyType, publicKeyData);
-    if (OpenSsl.isNull(pkey)) {
-      throw new IllegalArgumentException("invalid " + keyType + " public key: "
-          + OpenSsl.errors());
+    NativeKey key = mlkemKey(mlkemName(pqcVariant), publicKeyData, false);
+    byte[][] wrappedAndSecret = key.apply(OpenSsl::encapsulate);
+    if (wrappedAndSecret == null) {
+      throw new IllegalArgumentException("ML-KEM encapsulation failed: " + OpenSsl.errors());
     }
-
-    try {
-      byte[][] wrappedAndSecret = OpenSsl.encapsulate(pkey);
-      if (wrappedAndSecret == null) {
-        throw new IllegalArgumentException("ML-KEM encapsulation failed: " + OpenSsl.errors());
-      }
-      return new SecretWithEncapImpl(wrappedAndSecret[1], wrappedAndSecret[0]);
-    } finally {
-      OpenSsl.pkeyFree(pkey);
-    }
+    return new SecretWithEncapImpl(wrappedAndSecret[1], wrappedAndSecret[0]);
   }
 
   /**
@@ -499,25 +484,27 @@ public abstract class OpensslCryptoApi implements CryptoApi {
   @Override
   public byte[] decapsulateKey(
       MlkemVariant pqcVariant, byte[] privateKeyValue, byte[] encapsulatedKey) {
-    String keyType = mlkemName(pqcVariant);
-    MemorySegment pkey = (privateKeyValue.length == 64)
-        ? OpenSsl.generateKey(keyType, new OsslParams().secretOctets("seed",
-            privateKeyValue.clone()))
-        : OpenSsl.newRawPrivateKey(keyType, privateKeyValue);
-    if (OpenSsl.isNull(pkey)) {
-      throw new IllegalArgumentException("invalid " + keyType + " private key: "
-          + OpenSsl.errors());
+    NativeKey key = mlkemKey(mlkemName(pqcVariant), privateKeyValue, true);
+    byte[] secret = key.apply(pkey -> OpenSsl.decapsulate(pkey, encapsulatedKey));
+    if (secret == null) {
+      throw new IllegalArgumentException("ML-KEM decapsulation failed: " + OpenSsl.errors());
     }
+    return secret;
+  }
 
-    try {
-      byte[] secret = OpenSsl.decapsulate(pkey, encapsulatedKey);
-      if (secret == null) {
-        throw new IllegalArgumentException("ML-KEM decapsulation failed: " + OpenSsl.errors());
-      }
-      return secret;
-    } finally {
-      OpenSsl.pkeyFree(pkey);
-    }
+  /**
+   * Returns the ML-KEM key, imported into OpenSSL or from the cache.
+   * @param keyType the key type in OpenSSL, e.g. "ML-KEM-768".
+   * @param value the public key, or the private key (64-byte seed or expanded private key).
+   * @param privateKey whether the value is a private key.
+   * @return the key.
+   */
+  private static NativeKey mlkemKey(String keyType, byte[] value, boolean privateKey) {
+    return NativeKey.ofRaw(keyType, value, privateKey, () -> !privateKey
+        ? OpenSsl.newRawPublicKey(keyType, value)
+        : (value.length == 64)
+        ? OpenSsl.generateKey(keyType, new OsslParams().secretOctets("seed", value.clone()))
+        : OpenSsl.newRawPrivateKey(keyType, value));
   }
 
   @Override
