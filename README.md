@@ -145,3 +145,22 @@ The module path passed to `PKCS11Module.getInstance(...)` is either
 `utimaco` and `xihsm`. The test configuration in
 [pkcs11test/src/test/resources/pkcs11.json](pkcs11test/src/test/resources/pkcs11.json) lists
 examples.
+
+### Tests with a native SoftHSM
+
+`mvn test` runs the `pkcs11test` tests only against `xihsm`: every module in `pkcs11.json`,
+including `softhsm`, is emulated, so no native PKCS#11 library and no JNI code is used.
+
+To run them against a native SoftHSM (Linux or macOS), use
+
+```sh
+pkcs11test/run-softhsm-native-tests.sh       # Maven options are passed through, e.g. -o
+```
+
+The script creates a temporary SoftHSM configuration (`SOFTHSM2_CONF`) and token, points the
+`softhsm` module in `pkcs11.json` to the native library while `mvn test -pl pkcs11test -am`
+runs, and then restores `pkcs11.json` and deletes the temporary files. The library is detected
+(Homebrew, and the paths of the Debian/Ubuntu and RHEL/Fedora packages), or set with
+`SOFTHSM_LIB` and `SOFTHSM_UTIL`. On macOS, SoftHSM 2.7.0 or later is required: the Homebrew
+SoftHSM 2.6.1 aborts at `C_Login` on macOS 26. On Linux, the SoftHSM packages of the
+distributions (e.g. 2.6.1) work.

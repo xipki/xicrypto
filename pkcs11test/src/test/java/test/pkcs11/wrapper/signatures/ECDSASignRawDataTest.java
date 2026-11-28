@@ -113,8 +113,31 @@ public class ECDSASignRawDataTest {
 
   private static abstract class Base extends SignatureTestBase {
 
+    /**
+     * The curves to test: {key pair type, order bit length}. Also the curves whose order is much
+     * smaller than 2^bitLength, e.g. the brainpool curves: the nonce must be uniformly
+     * distributed for them, too.
+     */
+    private static final Object[][] CURVES = {
+        {PKCS11KeyPairType.P256, 256}, {PKCS11KeyPairType.P384, 384},
+        {PKCS11KeyPairType.P521, 521}, {PKCS11KeyPairType.BRAINPOOLP256R1, 256},
+        {PKCS11KeyPairType.BRAINPOOLP384R1, 384}, {PKCS11KeyPairType.BRAINPOOLP512R1, 512}};
+
     @Test
     public void execTest() throws Exception {
+      int tested = 0;
+      for (Object[] curve : CURVES) {
+        PKCS11KeyPairType type = (PKCS11KeyPairType) curve[0];
+        // the vendors support different curves
+        if (getToken().canGenerateKeyPair(type)) {
+          execTest(type, (Integer) curve[1]);
+          tested++;
+        }
+      }
+      Assume.assumeTrue("no supported curve", tested > 0);
+    }
+
+    private void execTest(PKCS11KeyPairType keyPairType, int orderBitSize) throws Exception {
       LOG.info("##################################################");
       LOG.info("generate signature key pair");
 
@@ -132,9 +155,9 @@ public class ECDSASignRawDataTest {
       // to provide the order bit to covert it to R || S.
       signatureMechanism = new CkMechanism(signatureMechanism.getMechanism(),
           signatureMechanism.getParameters());
-      signatureMechanism.setExtraParams(new ExtraParams().ecOrderBitSize(256));
+      signatureMechanism.setExtraParams(new ExtraParams().ecOrderBitSize(orderBitSize));
 
-      PKCS11KeyId generatedKeyPair = generateKeypair(PKCS11KeyPairType.P256, inToken);
+      PKCS11KeyId generatedKeyPair = generateKeypair(keyPairType, inToken);
       long generatedPrivateKey = generatedKeyPair.getHandle();
 
       int[] dataLens = {1057, 10570, 105700};
