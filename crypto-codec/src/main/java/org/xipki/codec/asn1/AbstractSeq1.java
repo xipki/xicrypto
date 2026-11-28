@@ -25,7 +25,7 @@ public abstract class AbstractSeq1<T extends Asn1Encodable> extends AbstractSeq<
   }
 
   protected AbstractSeq1(Asn1Sequence seq) throws CodecException {
-    super(0, Integer.MAX_VALUE, seq);
+    super(1, Integer.MAX_VALUE, seq);
   }
 
 }

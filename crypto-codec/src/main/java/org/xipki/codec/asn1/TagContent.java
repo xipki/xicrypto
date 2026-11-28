@@ -26,6 +26,16 @@ class TagContent {
   private final boolean constructed;
 
   /**
+   * Nesting depth of the tagged object in the decoded input, 0 if not decoded. The definite-length
+   * value is decoded lazily by new decoders, which continue counting from this depth, so that
+   * {@link Asn1Decoder#MAX_DEPTH} applies across them (like the decoding of a SEQUENCE). Otherwise,
+   * the recursive decoding of nested tagged objects (e.g. nested CMP messages) is not limited and
+   * a small malicious input causes the {@link StackOverflowError}. It is not greater than
+   * {@link Asn1Decoder#MAX_DEPTH}, and fits in a byte.
+   */
+  private final byte depth;
+
+  /**
    * DER encoding of the definite-length value, computed lazily.
    */
   private volatile byte[] derDefiniteLengthValue;
@@ -34,29 +44,42 @@ class TagContent {
 
   final Asn1TaggedObject.GenContent baseObject;
 
-  private TagContent(boolean constructed, byte[] definiteLengthValue,
+  private TagContent(boolean constructed, byte[] definiteLengthValue, int depth,
                      List<Asn1Primitive> indefiniteLengthValue,
                      Asn1TaggedObject.GenContent baseObject) {
     if (indefiniteLengthValue != null && indefiniteLengthValue.isEmpty()) {
       throw new IllegalArgumentException("indefiniteLengthValue shall not be empty");
     }
+    if (depth < 0 || depth > Asn1Decoder.MAX_DEPTH) {
+      throw new IllegalArgumentException("invalid depth " + depth);
+    }
     this.constructed = constructed;
     this.definiteLengthValue = definiteLengthValue;
+    this.depth = (byte) depth;
     this.indefiniteLengthValue = indefiniteLengthValue;
     this.baseObject = baseObject;
   }
 
   public static TagContent ofBaseObject(boolean explicit, Asn1Primitive baseObject) {
-    return new TagContent(false, null, null,
+    return new TagContent(false, null, 0, null,
         new Asn1TaggedObject.GenContent(explicit, baseObject));
   }
 
   public static TagContent ofDefiniteLenthValue(boolean constructed, byte[] definiteLenthValue) {
-    return new TagContent(constructed, definiteLenthValue, null, null);
+    return new TagContent(constructed, definiteLenthValue, 0, null, null);
+  }
+
+  /**
+   * Creates the content of a decoded tagged object.
+   * @param depth nesting depth of the tagged object in the decoded input.
+   */
+  static TagContent ofDecodedDefiniteLenthValue(
+      boolean constructed, byte[] definiteLenthValue, int depth) {
+    return new TagContent(constructed, definiteLenthValue, depth, null, null);
   }
 
   public static TagContent ofDefiniteLenthValue(List<Asn1Primitive> indefiniteLengthValue) {
-    return new TagContent(true, null, indefiniteLengthValue, null);
+    return new TagContent(true, null, 0, indefiniteLengthValue, null);
   }
 
   /**
@@ -75,7 +98,7 @@ class TagContent {
       // because of the nesting depth limit. Otherwise, the conversion of the nested values would
       // be repeated for each nesting level, which takes exponential time. Moreover, the cache
       // keeps the encoded length and the encoding consistent.
-      der = toDer(definiteLengthValue);
+      der = toDer(definiteLengthValue, depth);
       derDefiniteLengthValue = der;
     }
     return der;
@@ -83,16 +106,20 @@ class TagContent {
 
   /**
    * Converts the series of TLVs to DER.
+   * @param depth nesting depth of the tagged object containing the value.
    * @return the DER encoding, or the given value if it is not a valid series of TLVs or the
    *         objects are nested too deep.
    */
-  private static byte[] toDer(byte[] value) {
+  private static byte[] toDer(byte[] value, int depth) {
     // The elements are decoded by a new decoder, and DER-encoded, which may decode the values of
     // the nested tagged objects by further decoders. The nesting depth of the elements is
     // counted in the further decoders, so that Asn1Decoder.MAX_DEPTH applies across them.
     int[] outerDepth = Asn1Decoder.outerDepth();
     final int savedOuterDepth = outerDepth[0];
+    final int baseDepth = Math.max(savedOuterDepth, depth);
 
+    // the decoder takes the outer depth when it is created.
+    outerDepth[0] = baseDepth;
     Asn1Decoder.ByteArrayDecoder decoder = new Asn1Decoder.ByteArrayDecoder(value);
     try {
       List<Asn1Primitive> elements = new ArrayList<>();
@@ -100,7 +127,7 @@ class TagContent {
         elements.add(decoder.nextObject());
       }
 
-      outerDepth[0] = savedOuterDepth + decoder.maxDepthReached();
+      outerDepth[0] = baseDepth + decoder.maxDepthReached();
       ByteArrayOutputStream out = new ByteArrayOutputStream(value.length);
       for (Asn1Primitive element : elements) {
         out.writeBytes(element.getEncoded(Asn1Encoding.DER));
@@ -133,8 +160,26 @@ class TagContent {
 
   @Override
   public int hashCode() {
-    return definiteLengthValue != null ? Arrays.hashCode(definiteLengthValue(Asn1Encoding.DER)) :
-        indefiniteLengthValue != null ? indefiniteLengthValue.hashCode() : baseObject.hashCode();
+    // equals() compares contents of different representations (definite-length value,
+    // indefinite-length value, base object) by their DER encoding: hash the DER encoding, so
+    // that equal contents have the same hash code.
+    return Arrays.hashCode(derEncodedContent());
+  }
+
+  private byte[] derEncodedContent() {
+    if (definiteLengthValue != null) {
+      return definiteLengthValue(Asn1Encoding.DER);
+    }
+
+    int encodedLen = getEncodedLength(Asn1Encoding.DER);
+    try {
+      Asn1Encoder.ByteArrayEncoder encoder = new Asn1Encoder.ByteArrayEncoder(
+          Asn1Encoding.DER, new byte[encodedLen]);
+      encodeTo(encoder);
+      return encoder.getWrittenBytes(false);
+    } catch (CodecException e) {
+      return new byte[0];
+    }
   }
 
   @Override
@@ -163,27 +208,10 @@ class TagContent {
     }
 
     // fallback to the encoded format
-    int encodedLen = getEncodedLength(Asn1Encoding.DER);
-    if (encodedLen != b.getEncodedLength(Asn1Encoding.DER)) {
+    if (getEncodedLength(Asn1Encoding.DER) != b.getEncodedLength(Asn1Encoding.DER)) {
       return false;
     }
-
-    try {
-      Asn1Encoder.ByteArrayEncoder encoder = new Asn1Encoder.ByteArrayEncoder(
-          Asn1Encoding.DER, new byte[encodedLen]);
-
-      this.encodeTo(encoder);
-      byte[] encoded = encoder.getWrittenBytes(false);
-
-      encoder = new Asn1Encoder.ByteArrayEncoder(Asn1Encoding.DER, new byte[encodedLen]);
-
-      b.encodeTo(encoder);
-      byte[] bEncoded = encoder.getWrittenBytes(false);
-
-      return Arrays.equals(encoded, bEncoded);
-    } catch (CodecException e) {
-      return false;
-    }
+    return Arrays.equals(derEncodedContent(), b.derEncodedContent());
   }
 
   public StringBuilder toString(int tagNo, StringBuilder buf, int indentLevel) {
@@ -216,7 +244,7 @@ class TagContent {
 
   public Asn1TaggedObject getExplicitTaggedBase() throws CodecException {
     if (definiteLengthValue != null) {
-      return Asn1Util.readAsn1Tagged(definiteLengthValue);
+      return Asn1Decoder.decodeAtDepth(depth, () -> Asn1Util.readAsn1Tagged(definiteLengthValue));
     } else if (indefiniteLengthValue != null) {
       if (indefiniteLengthValue.size() == 1
           && indefiniteLengthValue.get(0) instanceof Asn1TaggedObject) {
@@ -238,7 +266,8 @@ class TagContent {
 
   Asn1Primitive getExplicitBase(int expectedTagNo) throws CodecException {
     if (definiteLengthValue != null) {
-      return Asn1Util.readAsn1Object(expectedTagNo, definiteLengthValue);
+      return Asn1Decoder.decodeAtDepth(depth,
+          () -> Asn1Util.readAsn1Object(expectedTagNo, definiteLengthValue));
     }
 
     Asn1Primitive p;
@@ -267,7 +296,7 @@ class TagContent {
 
   public Asn1Primitive getExplicitBase() throws CodecException {
     if (definiteLengthValue != null) {
-      return Asn1Util.readAsn1Object(definiteLengthValue);
+      return Asn1Decoder.decodeAtDepth(depth, () -> Asn1Util.readAsn1Object(definiteLengthValue));
     } else if (indefiniteLengthValue != null) {
       if (indefiniteLengthValue.size() == 1) {
         return indefiniteLengthValue.get(0);
@@ -285,7 +314,8 @@ class TagContent {
   public Asn1Primitive getImplicitBase(boolean constructed, int baseObjectTagNo)
       throws CodecException {
     if (definiteLengthValue != null) {
-      return Asn1Util.readAsn1ObjectWithValue(constructed, baseObjectTagNo, definiteLengthValue);
+      return Asn1Decoder.decodeAtDepth(depth, () ->
+          Asn1Util.readAsn1ObjectWithValue(constructed, baseObjectTagNo, definiteLengthValue));
     } else if (indefiniteLengthValue != null) {
       int size = indefiniteLengthValue.size();
       if (baseObjectTagNo == Asn1Tags.SEQUENCE) {
@@ -298,17 +328,10 @@ class TagContent {
         return Asn1Decoder.joinPieces(baseObjectTagNo, indefiniteLengthValue);
       }
 
-      if (size == 1) {
-        Asn1Primitive r = indefiniteLengthValue.get(0);
-        if (r.getTagNo() != baseObjectTagNo) {
-          throw new CodecException("base object " + r.getTagNo() + " and expected tag "
-              + baseObjectTagNo + " do not match");
-        }
-        return r;
-      } else {
-        throw new CodecException("The implicit base object does not match expected tag "
-            + baseObjectTagNo);
-      }
+      // an indefinite-length value is constructed, which is only allowed for the
+      // SEQUENCE, SET and the string types handled above.
+      throw new CodecException("constructed IMPLICIT base object with " + size
+          + " element(s) cannot have the primitive tag " + baseObjectTagNo);
     } else {
       if (baseObject.explicit) {
         throw new CodecException("base object is not IMPLICIT");

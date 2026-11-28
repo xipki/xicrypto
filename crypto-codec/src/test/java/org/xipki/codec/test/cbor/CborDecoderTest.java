@@ -65,6 +65,66 @@ public class CborDecoderTest {
   }
 
   @Test
+  public void testMaxElements() throws Exception {
+    // found by DecoderFuzzTest: tag 1 and an array declaring 0x514b67b0 elements. The stream
+    // decoder, which cannot check the remaining length, ran out of memory.
+    for (CborDecoder decoder : decoders(Hex.decode("c19a514b67b035d04773"))) {
+      Assert.assertThrows(CodecException.class, decoder::readNext);
+    }
+
+    // array and map with one element more than the default limit
+    Assert.assertEquals(1 << 20, CborDecoder.DEFAULT_MAX_ELEMENTS);
+    for (String hex : new String[] {"9a00100001", "ba00100001"}) {
+      for (CborDecoder decoder : decoders(Hex.decode(hex))) {
+        Assert.assertEquals(CborDecoder.DEFAULT_MAX_ELEMENTS, decoder.maxElements());
+        Assert.assertThrows(hex, CodecException.class, decoder::readNext);
+      }
+    }
+
+    // a custom limit
+    for (CborDecoder decoder : decoders(Hex.decode("820102"))) {
+      decoder.setMaxElements(2);
+      Assert.assertEquals("[1, 2]", String.valueOf(decoder.readNext()));
+    }
+    for (String hex : new String[] {"83010203", "a3010203040506"}) {
+      for (CborDecoder decoder : decoders(Hex.decode(hex))) {
+        decoder.setMaxElements(2);
+        Assert.assertThrows(hex, CodecException.class, decoder::readNext);
+      }
+    }
+    Assert.assertThrows(IllegalArgumentException.class,
+        () -> new ByteArrayCborDecoder(new byte[1]).setMaxElements(0));
+
+    // nested arrays, each declaring the maximal number of elements, without content: the
+    // declared lengths must not be allocated at each level.
+    String nested = "9a000fffff".repeat(100);
+    for (CborDecoder decoder : decoders(Hex.decode(nested))) {
+      Assert.assertThrows(CodecException.class, decoder::readNext);
+    }
+  }
+
+  @Test
+  public void testReadNextNestingDepth() throws Exception {
+    // arrays of one element, nested: up to MAX_ENCODED_ITEM_DEPTH levels are accepted.
+    int max = CborDecoder.MAX_ENCODED_ITEM_DEPTH;
+    for (CborDecoder decoder : decoders(Hex.decode("81".repeat(max) + "00"))) {
+      Assert.assertNotNull(decoder.readNext());
+    }
+    for (int depth : new int[] {max + 1, 100000}) {
+      // 100000: StackOverflowError before the limit
+      for (CborDecoder decoder : decoders(Hex.decode("81".repeat(depth) + "00"))) {
+        Assert.assertThrows("depth " + depth, CodecException.class, decoder::readNext);
+      }
+    }
+    // maps and tags count as well
+    for (String hex : new String[] {"a100".repeat(max + 1) + "00", "c1".repeat(max + 1) + "00"}) {
+      for (CborDecoder decoder : decoders(Hex.decode(hex))) {
+        Assert.assertThrows(CodecException.class, decoder::readNext);
+      }
+    }
+  }
+
+  @Test
   public void testIndefiniteLength() {
     // break is not supported by readNext
     for (String hex : new String[] {"9f01ff", "bf0101ff"}) {

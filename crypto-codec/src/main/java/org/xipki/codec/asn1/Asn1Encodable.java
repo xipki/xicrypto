@@ -116,6 +116,11 @@ public abstract class Asn1Encodable {
   }
 
   protected static StringBuilder deleteLastNewLine(StringBuilder buf) {
+    // empty, e.g. the toString() of a SEQUENCE whose elements are all absent
+    if (buf.length() == 0) {
+      return buf;
+    }
+
     char c = buf.charAt(buf.length() - 1);
     if (c == '\n') {
       buf.deleteCharAt(buf.length() - 1);

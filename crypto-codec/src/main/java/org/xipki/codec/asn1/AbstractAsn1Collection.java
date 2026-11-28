@@ -472,26 +472,26 @@ public abstract class AbstractAsn1Collection extends Asn1Primitive {
     return (Asn1VisibleString) getObjectOfTaggedAt(index, explicit, Asn1Tags.VISIBLE_STRING);
   }
 
-  public List<Asn1Integer> toIntegers() {
+  public List<Asn1Integer> toIntegers() throws CodecException {
     List<Asn1Integer> r = new ArrayList<>(values.size());
-    for (Asn1Primitive value : values) {
-      r.add((Asn1Integer) value);
+    for (int i = 0; i < values.size(); i++) {
+      r.add(getIntegerAt(i));
     }
     return r;
   }
 
-  public List<Asn1Utf8String> toUtf8Strings() {
+  public List<Asn1Utf8String> toUtf8Strings() throws CodecException {
     List<Asn1Utf8String> r = new ArrayList<>(values.size());
-    for (Asn1Primitive value : values) {
-      r.add((Asn1Utf8String) value);
+    for (int i = 0; i < values.size(); i++) {
+      r.add(getUtf8StringAt(i));
     }
     return r;
   }
 
-  public List<Asn1OctetString> toOctetStrings() {
+  public List<Asn1OctetString> toOctetStrings() throws CodecException {
     List<Asn1OctetString> r = new ArrayList<>(values.size());
-    for (Asn1Primitive value : values) {
-      r.add((Asn1OctetString) value);
+    for (int i = 0; i < values.size(); i++) {
+      r.add(getOctetStringAt(i));
     }
     return r;
   }

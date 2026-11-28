@@ -26,6 +26,19 @@ import static org.xipki.codec.cbor.CborConstants.*;
  */
 public abstract class CborDecoder implements AutoCloseable {
 
+  /**
+   * The default maximal number of elements of an array, and of entries of a map: 1048576. It can
+   * be set by the system property {@code org.xipki.codec.cbor.maxElements}.
+   * <p>
+   * The decoders allocate memory for the declared number of elements. Without a limit, a few
+   * bytes declaring a huge array would exhaust the memory, in particular for a stream, whose
+   * remaining length is unknown.
+   */
+  public static final int DEFAULT_MAX_ELEMENTS =
+      Integer.getInteger("org.xipki.codec.cbor.maxElements", 1 << 20);
+
+  private int maxElements = DEFAULT_MAX_ELEMENTS;
+
   private static final BigInteger U = new BigInteger("10000000000000000", 16);
 
   private static void fail(String msg, Object... args) throws CodecException {
@@ -97,9 +110,36 @@ public abstract class CborDecoder implements AutoCloseable {
       // -1: break / infinite length
       throw new CodecException("array length not in range [0, " + Integer.MAX_VALUE + "]");
     }
+    checkMaxElements("array", len);
     // each element is encoded in at least 1 byte.
     checkRemainingBytes(len, 1);
     return (int) len;
+  }
+
+  /**
+   * Returns the maximal number of elements of an array, and of entries of a map.
+   * @return the maximal number of elements.
+   */
+  public int maxElements() {
+    return maxElements;
+  }
+
+  /**
+   * Sets the maximal number of elements of an array, and of entries of a map.
+   * @param maxElements the maximal number of elements, see {@link #DEFAULT_MAX_ELEMENTS}.
+   */
+  public void setMaxElements(int maxElements) {
+    if (maxElements < 1) {
+      throw new IllegalArgumentException("maxElements must be positive: " + maxElements);
+    }
+    this.maxElements = maxElements;
+  }
+
+  private void checkMaxElements(String type, long len) throws CodecException {
+    if (len > maxElements) {
+      throw new CodecException(type + " length " + len
+          + " exceeds the maximal number of elements " + maxElements);
+    }
   }
 
   /**
@@ -396,6 +436,7 @@ public abstract class CborDecoder implements AutoCloseable {
       throw new CodecException("map length not in range [0, " +
           Integer.MAX_VALUE + "]");
     }
+    checkMaxElements("map", len);
     // each entry (key and value) is encoded in at least 2 bytes.
     checkRemainingBytes(len, 2);
     return (int) len;
@@ -871,7 +912,7 @@ public abstract class CborDecoder implements AutoCloseable {
     byte[] bytes = readByteString();
     BigInteger value = new BigInteger(1, bytes);
     if (neg) {
-      value = value.negate().min(BigInteger.ONE);
+      value = value.negate().subtract(BigInteger.ONE);
     }
 
     return value;
@@ -917,7 +958,7 @@ public abstract class CborDecoder implements AutoCloseable {
       String timePart = timestamp.substring(0, signIndex);
       Instant time = Instant.parse(timePart + "Z");
       String offPart = timestamp.substring(signIndex + 1);
-      String[] offTokens = offPart.substring(1).split(":");
+      String[] offTokens = offPart.split(":");
       int offHour = Integer.parseInt(offTokens[0]);
       int offMin = 0;
       if (offTokens.length > 1) {
@@ -1033,6 +1074,15 @@ public abstract class CborDecoder implements AutoCloseable {
   }
 
   public static Object readNext(CborDecoder decoder) throws CodecException {
+    return readNext(decoder, 0);
+  }
+
+  private static Object readNext(CborDecoder decoder, int depth) throws CodecException {
+    // the nested items are read recursively: limit the depth to avoid StackOverflowError.
+    if (depth > MAX_ENCODED_ITEM_DEPTH) {
+      fail("CBOR data nested too deeply (> %d)", MAX_ENCODED_ITEM_DEPTH);
+    }
+
     CborType type = decoder.peekType();
     if (type.isNullThenRead(decoder)) {
       return null;
@@ -1046,23 +1096,25 @@ public abstract class CborDecoder implements AutoCloseable {
       return decoder.readByteString();
     } else if (type.isArray()) {
       int arrayLen = assertDefiniteLength(decoder.readArrayLength());
-      List<Object> array = new ArrayList<>(arrayLen);
+      // the nested arrays are read recursively: allocate on demand, not the declared length,
+      // otherwise a few bytes of nested array headers would allocate depth * maxElements.
+      List<Object> array = new ArrayList<>(Math.min(arrayLen, 1024));
       for (int i = 0; i< arrayLen; i++) {
-        array.add(readNext(decoder));
+        array.add(readNext(decoder, depth + 1));
       }
       return CborMap.deepList(array);
     } else if (type.isMap()) {
       int mapLen = assertDefiniteLength(decoder.readMapLength());
       CborMap.Builder map = CborMap.builder();
       for (int i = 0; i < mapLen; i++) {
-        Object key = readNext(decoder);
-        Object value = readNext(decoder);
+        Object key = readNext(decoder, depth + 1);
+        Object value = readNext(decoder, depth + 1);
         map.put(key, value);
       }
       return map.buildDeep();
     } else if (type.isTag()) {
       long tag = decoder.readTag();
-      Object value = readNext(decoder);
+      Object value = readNext(decoder, depth + 1);
       return new CborTaggedObject(tag, value);
     } else {
       throw new CodecException("unsupported object type " + type);
@@ -1070,7 +1122,8 @@ public abstract class CborDecoder implements AutoCloseable {
   }
 
   /**
-   * Maximal nesting depth of arrays, maps and tags accepted by {@link #readEncodedItem()}.
+   * Maximal nesting depth of arrays, maps and tags accepted by {@link #readEncodedItem()} and
+   * {@link #readNext()}.
    */
   public static final int MAX_ENCODED_ITEM_DEPTH = 128;
 

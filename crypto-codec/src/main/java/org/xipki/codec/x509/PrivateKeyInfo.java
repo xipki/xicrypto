@@ -57,12 +57,12 @@ public class PrivateKeyInfo extends Asn1Encodable {
   private final Asn1Set attributes;
   private final Asn1BitString publicKey;
 
-  private static int getVersionValue(Asn1Integer version) {
-    int versionValue = version.intValueExact();
-    if (versionValue < 0 || versionValue > 1) {
-      throw new IllegalArgumentException("invalid version for private key info");
+  private static int getVersionValue(Asn1Integer version) throws CodecException {
+    // v1(0) and v2(1), see RFC 5958. Checked as BigInteger: the version may exceed int.
+    if (!(version.hasValue(0) || version.hasValue(1))) {
+      throw new CodecException("invalid version for private key info: " + version.getValue());
     }
-    return versionValue;
+    return version.intValueExact();
   }
 
   /**

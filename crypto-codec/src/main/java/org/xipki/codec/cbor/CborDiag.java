@@ -408,6 +408,12 @@ public class CborDiag {
   }
 
   protected void output(int level, String prefix) throws CodecException {
+    // the nested items are printed recursively: limit the depth to avoid StackOverflowError,
+    // and the output, which grows quadratically with the depth because of the indentation.
+    if (level > CborDecoder.MAX_ENCODED_ITEM_DEPTH) {
+      fail("CBOR data nested too deeply (> %d)", CborDecoder.MAX_ENCODED_ITEM_DEPTH);
+    }
+
     CborType ctype = peekType();
     int addInfo = ctype.additionalInfo();
 
@@ -491,6 +497,11 @@ public class CborDiag {
             if (addInfo >= 0 && addInfo <= 23) {
               read1Byte();
               writeLine(level, readResetBuffer(), concat(prefix, "simple-uint(" + addInfo + ")"));
+            } else {
+              // 28 to 31 are reserved (RFC 8949, 3.1). The byte is not consumed: without the
+              // exception, an enclosing indefinite-length array would loop forever.
+              throw new CodecException("reserved additional information " + addInfo
+                  + " for unsigned integer at offset " + getOffset());
             }
           }
         }
@@ -711,7 +722,11 @@ public class CborDiag {
   }
 
   protected void printTextString(int level, String prefix) throws CodecException {
-    int len = (int) readTextStringLength();
+    long declaredLen = readTextStringLength();
+    if (declaredLen < 0 || declaredLen > Integer.MAX_VALUE) {
+      throw new CodecException("unsupported text string length " + declaredLen);
+    }
+    int len = (int) declaredLen;
     writeLine(level, readResetBuffer(), concat(prefix, "char[" + len + "]"));
     if (len == 0) {
       return;
@@ -729,7 +744,8 @@ public class CborDiag {
     int x = maxCharsPerLine - 4 // offset with 4 chars
         - 2 // ": "
         - ind.length() - 5;
-    int numPerLine = Math.min(x, numTextBytesPerLine * 3) / 3;
+    // at least one byte per line, also if the indentation exceeds maxCharsPerLine.
+    int numPerLine = Math.max(1, Math.min(x, numTextBytesPerLine * 3) / 3);
 
     int n = (len + numPerLine - 1) / numPerLine;
 
@@ -761,18 +777,28 @@ public class CborDiag {
   }
 
   protected byte[] readExactBytes(int len) throws CodecException {
-    byte[] out = new byte[len];
-    int read;
+    if (len < 0) {
+      throw new CodecException("invalid length " + len);
+    }
 
+    // read in chunks: the memory grows with the bytes actually read, not with the declared
+    // length, which may be up to 2^31 - 1 for a few bytes of input.
+    ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(len, 8192));
+    byte[] chunk = new byte[Math.min(len, 8192)];
     int off = 0;
-    while (off < len && (read = is.read(out, off, len - off)) != -1) {
+    while (off < len) {
+      int read = is.read(chunk, 0, Math.min(chunk.length, len - off));
+      if (read == -1) {
+        break;
+      }
+      out.write(chunk, 0, read);
       off += read;
     }
 
     if (off < len) {
       throw new CodecException("in reaches end, but still expected " + (len - off) + " bytes");
     }
-    return out;
+    return out.toByteArray();
   }
 
   protected void writeBytesBlock(int level, byte[] data) throws CodecException {
@@ -782,7 +808,9 @@ public class CborDiag {
     int len = data.length;
     String ind = "  ".repeat(level);
 
-    int numPerLine = Math.min(numBytesPerLine, (maxCharsPerLine - 6 - ind.length()) / 2);
+    // at least one byte per line, also if the indentation exceeds maxCharsPerLine.
+    int numPerLine = Math.max(1,
+        Math.min(numBytesPerLine, (maxCharsPerLine - 6 - ind.length()) / 2));
 
     int n = (len + numPerLine - 1) / numPerLine;
 
@@ -848,7 +876,8 @@ public class CborDiag {
         }
       }
 
-      int numPerLine = maxCharsPerLine - lineOffset - 2 - leading.length();
+      // at least one char per line, also if the indentation exceeds maxCharsPerLine.
+      int numPerLine = Math.max(1, maxCharsPerLine - lineOffset - 2 - leading.length());
       List<String> splitTexts = splitText(text, numPerLine);
       boolean firstLine = true;
       for (String line0 : splitTexts) {

@@ -11,6 +11,8 @@ import org.xipki.codec.asn1.Asn1Sequence;
 import org.xipki.codec.util.Args;
 import org.xipki.codec.exception.CodecException;
 
+import java.util.Arrays;
+
 /**
  * <a href="https://tools.ietf.org/html/rfc5084">RFC 5084</a>: CCMParameters object.
  * <p>
@@ -27,22 +29,51 @@ public class CCMParameters extends Asn1Encodable {
   private final Asn1OctetString nonce;
   private final Asn1Integer icvLen;
 
+  /** AES-CCM-ICVlen ::= INTEGER (4 | 6 | 8 | 10 | 12 | 14 | 16), see RFC 5084. */
+  private static final int[] ICV_LENS = {4, 6, 8, 10, 12, 14, 16};
+
+  private static final int DEFAULT_ICV_LEN = 12;
+
   public static CCMParameters fromAsn1(Asn1Sequence seq) throws CodecException {
     int size = Args.sequenceSizeRange(seq, "seq", 1, 2);
     Asn1OctetString nonce = seq.getOctetStringAt(0);
-    Asn1Integer icvLen = (size == 1) ? new Asn1Integer(12) : seq.getNonNegativeIntegerAt(1);
+    if (size == 1) {
+      return new CCMParameters(nonce, new Asn1Integer(DEFAULT_ICV_LEN));
+    }
+
+    Asn1Integer icvLen = seq.getIntegerAt(1);
+    if (!isValidIcvLen(icvLen)) {
+      throw new CodecException("aes-ICVlen is not one of " + Arrays.toString(ICV_LENS)
+          + ": " + icvLen.getValue());
+    }
+    // DER (X.690 11.5): a value equal to its DEFAULT value shall not be encoded.
+    if (icvLen.hasValue(DEFAULT_ICV_LEN)) {
+      throw new CodecException("aes-ICVlen with the DEFAULT value " + DEFAULT_ICV_LEN
+          + " must not be encoded");
+    }
     return new CCMParameters(nonce, icvLen);
+  }
+
+  private static boolean isValidIcvLen(Asn1Integer icvLen) {
+    for (int len : ICV_LENS) {
+      if (icvLen.hasValue(len)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public CCMParameters(Asn1OctetString nonce, Asn1Integer icvLen) {
     this.nonce = Args.notNull(nonce, "nonce");
     this.icvLen = Args.notNull(icvLen, "icvLen");
-    Args.positive(icvLen.intValueExact(), "icvLen");
+    if (!isValidIcvLen(icvLen)) {
+      throw new IllegalArgumentException("icvLen is not one of " + Arrays.toString(ICV_LENS)
+          + ": " + icvLen.getValue());
+    }
   }
 
   public CCMParameters(byte[] nonce, int icvLen) {
-    this.nonce = new Asn1OctetString(Args.notNull(nonce, "nonce"));
-    this.icvLen = new Asn1Integer(Args.positive(icvLen, "icvLen"));
+    this(new Asn1OctetString(Args.notNull(nonce, "nonce")), new Asn1Integer(icvLen));
   }
 
   public Asn1OctetString getNonce() {

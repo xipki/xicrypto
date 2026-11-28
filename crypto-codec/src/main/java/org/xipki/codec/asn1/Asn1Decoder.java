@@ -88,6 +88,34 @@ public abstract class Asn1Decoder implements AutoCloseable {
   }
 
   /**
+   * Action decoding ASN.1 objects.
+   * @param <T> type of the decoded object.
+   */
+  @FunctionalInterface
+  interface DecodeAction<T> {
+    T run() throws CodecException;
+  }
+
+  /**
+   * Runs the action, whose new decoders continue counting the nesting depth from the given depth,
+   * so that {@link #MAX_DEPTH} applies across the lazily decoded values of the tagged objects.
+   * @param depth nesting depth of the tagged object whose value is decoded.
+   * @param action the decoding action.
+   * @return the result of the action.
+   * @throws CodecException if the action throws it, e.g. if the objects are nested too deep.
+   */
+  static <T> T decodeAtDepth(int depth, DecodeAction<T> action) throws CodecException {
+    int[] outerDepth = OUTER_DEPTH.get();
+    final int savedOuterDepth = outerDepth[0];
+    outerDepth[0] = Math.max(savedOuterDepth, depth);
+    try {
+      return action.run();
+    } finally {
+      outerDepth[0] = savedOuterDepth;
+    }
+  }
+
+  /**
    * Returns the maximal nesting depth of the objects decoded so far.
    */
   int maxDepthReached() {
@@ -228,7 +256,7 @@ public abstract class Asn1Decoder implements AutoCloseable {
       // ----- definite length
       byte[] value = readExactly(length);
       return new Asn1TaggedObject(tagInfo.tagClass, tagInfo.constructed, tagInfo.tag,
-          TagContent.ofDefiniteLenthValue(tagInfo.constructed, value));
+          TagContent.ofDecodedDefiniteLenthValue(tagInfo.constructed, value, outerDepth + depth));
     }
 
     // ----- indefinite length

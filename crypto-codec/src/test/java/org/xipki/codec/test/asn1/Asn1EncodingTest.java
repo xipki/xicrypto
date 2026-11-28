@@ -42,6 +42,53 @@ public class Asn1EncodingTest {
 
   // ---------------- lengths and tags ----------------
 
+  /** SEQUENCE SIZE (1..MAX) OF INTEGER. */
+  private static class IntSeq1 extends AbstractSeq1<Asn1Integer> {
+    IntSeq1(Asn1Sequence seq) throws CodecException {
+      super(seq);
+    }
+
+    @Override
+    protected Asn1Integer newType(AbstractAsn1Collection coll, int index) throws CodecException {
+      return coll.getIntegerAt(index);
+    }
+  }
+
+  /** SET SIZE (1..MAX) OF INTEGER. */
+  private static class IntSet1 extends AbstractSet1<Asn1Integer> {
+    IntSet1(Asn1Set set) throws CodecException {
+      super(set);
+    }
+
+    @Override
+    protected Asn1Integer newType(AbstractAsn1Collection coll, int index) throws CodecException {
+      return coll.getIntegerAt(index);
+    }
+  }
+
+  @Test
+  public void testDecodedSeq1AndSet1MustNotBeEmpty() throws Exception {
+    // SIZE (1..MAX) is checked when decoding as well, not only when building
+    Assert.assertThrows(CodecException.class,
+        () -> new IntSeq1(Asn1Sequence.fromEncoded(Hex.decode("3000"))));
+    Assert.assertThrows(CodecException.class,
+        () -> new IntSet1(Asn1Set.fromEncoded(Hex.decode("3100"))));
+
+    Assert.assertEquals(1, new IntSeq1(Asn1Sequence.fromEncoded(Hex.decode("3003020101"))).size());
+    Assert.assertEquals(1, new IntSet1(Asn1Set.fromEncoded(Hex.decode("3103020101"))).size());
+  }
+
+  @Test
+  public void testDecodedCollectionSizeOutOfRangeRejected() throws Exception {
+    // SEQUENCE SIZE (1..MAX) OF IA5String: the empty SEQUENCE is an invalid encoding and must
+    // be rejected with a CodecException, not with an IllegalArgumentException
+    Asn1Sequence empty = Asn1Sequence.fromEncoded(Hex.decode("3000"));
+    Assert.assertThrows(CodecException.class, () -> new IA5StringSeq(1, empty));
+
+    Asn1Sequence one = Asn1Sequence.fromEncoded(Hex.decode("3003160161"));
+    Assert.assertEquals(1, new IA5StringSeq(1, one).size());
+  }
+
   @Test
   public void testLengthEncoding() throws Exception {
     int[] lengths = {0, 1, 127, 128, 255, 256, 65535, 65536};

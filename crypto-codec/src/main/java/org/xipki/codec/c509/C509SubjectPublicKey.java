@@ -66,6 +66,15 @@ public abstract class C509SubjectPublicKey extends CborEncodable {
   }
 
   public static C509SubjectPublicKey read(CborDecoder decoder) throws CodecException {
+    try {
+      return read0(decoder);
+    } catch (IllegalArgumentException e) {
+      // invalid key value, e.g. an EC point of wrong length or an RSA modulus <= exponent
+      throw new CodecException("invalid C509 public key: " + e.getMessage(), e);
+    }
+  }
+
+  private static C509SubjectPublicKey read0(CborDecoder decoder) throws CodecException {
     int algId = decoder.readInt();
 
     switch (algId) {

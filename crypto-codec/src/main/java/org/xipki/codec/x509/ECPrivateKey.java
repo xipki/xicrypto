@@ -44,7 +44,8 @@ public class ECPrivateKey extends Asn1Encodable {
 
   public static ECPrivateKey fromPrivateKey(java.security.interfaces.ECPrivateKey privateKey)
       throws CodecException {
-    return fromEncoded(privateKey.getEncoded());
+    // getEncoded() returns the PKCS#8 PrivateKeyInfo, which wraps the ECPrivateKey.
+    return fromEncoded(PrivateKeyInfo.fromEncoded(privateKey.getEncoded()).privateKey());
   }
 
   public static ECPrivateKey fromEncoded(byte[] encoded) throws CodecException {

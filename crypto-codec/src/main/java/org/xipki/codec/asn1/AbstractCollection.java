@@ -10,6 +10,7 @@ import org.xipki.codec.util.ToStringUtil;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -37,7 +38,10 @@ public abstract class AbstractCollection<T extends Asn1Encodable>
     @Override
     public T next() {
       int i = position.getAndIncrement();
-      return i < size ? entries.get(i) : null;
+      if (i >= size) {
+        throw new NoSuchElementException();
+      }
+      return entries.get(i);
     }
   }
 
@@ -68,7 +72,11 @@ public abstract class AbstractCollection<T extends Asn1Encodable>
     Args.notNull(coll, "coll");
     this.isSet = isSet;
     this.size = coll.size();
-    Args.range(size, "coll.size", min, max);
+    // decoding: an invalid number of elements is an invalid encoding
+    if (size < min || size > max) {
+      throw new CodecException("number of elements " + size + " is not in the range ["
+          + min + ", " + max + "]");
+    }
 
     this.entries = new ArrayList<>(size);
     for (int i = 0; i != size; i++) {

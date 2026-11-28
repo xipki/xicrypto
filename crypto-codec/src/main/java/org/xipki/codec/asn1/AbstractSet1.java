@@ -25,7 +25,7 @@ public abstract class AbstractSet1<T extends Asn1Encodable> extends AbstractSet<
   }
 
   protected AbstractSet1(Asn1Set set) throws CodecException {
-    super(0, Integer.MAX_VALUE, set);
+    super(1, Integer.MAX_VALUE, set);
   }
 
 }

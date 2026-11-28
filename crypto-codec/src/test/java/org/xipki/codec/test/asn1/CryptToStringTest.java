@@ -10,6 +10,7 @@ import org.xipki.codec.asn1.AbstractCollection;
 import org.xipki.codec.asn1.Asn1Encodable;
 import org.xipki.codec.asn1.Asn1GeneralizedTime;
 import org.xipki.codec.asn1.Asn1OctetString;
+import org.xipki.codec.asn1.Asn1Primitive;
 import org.xipki.codec.asn1.Asn1Sequence;
 import org.xipki.codec.asn1.Asn1UtcTime;
 import org.xipki.codec.x509.AlgorithmIdentifier;
@@ -93,6 +94,26 @@ public class CryptToStringTest {
     // big numbers in hex, small numbers in decimal
     Assert.assertTrue(text, text.contains("ff:ff:ff:ff:ff:ff:ff:ff:c9:0f:da:a2"));
     Assert.assertTrue(text, text.contains("publicExponent: 65537"));
+  }
+
+  @Test
+  public void testToStringWithoutFields() {
+    // a SEQUENCE whose elements are all absent prints nothing: deleteLastNewLine() must
+    // accept the empty buffer
+    Asn1Encodable empty = new Asn1Encodable() {
+      @Override
+      public Asn1Primitive toAsn1Primitive() {
+        return new Asn1Sequence();
+      }
+
+      @Override
+      public StringBuilder toString(StringBuilder buf, int indentLevel) {
+        return deleteLastNewLine(buf);
+      }
+    };
+
+    Assert.assertEquals("", empty.toString(new StringBuilder(), 0).toString());
+    Assert.assertNotNull(empty.toString());
   }
 
   @Test
